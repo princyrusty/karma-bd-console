@@ -1,4 +1,5 @@
 """KARMA BD Console: one private web app for a business development manager."""
+import sys; sys.path.insert(0, "leadsheet")
 import hmac
 import os
 from datetime import date
