@@ -20,6 +20,7 @@ class Store:
             website TEXT, stage TEXT DEFAULT 'New', notes TEXT DEFAULT '', next_action TEXT DEFAULT '',
             next_date TEXT DEFAULT '', service TEXT DEFAULT '', added TEXT, data TEXT);
         CREATE UNIQUE INDEX IF NOT EXISTS pipe_u ON pipeline(name, phone);
+        CREATE TABLE IF NOT EXISTS usage(key TEXT, month TEXT, n INTEGER DEFAULT 0, PRIMARY KEY(key, month));
         CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, name TEXT UNIQUE, category TEXT, city TEXT,
             offers TEXT, needs TEXT, contact TEXT);
         """)
@@ -62,6 +63,21 @@ class Store:
     def delete(self, pid: int):
         self.db.execute("DELETE FROM pipeline WHERE id=?", (pid,))
         self.db.commit()
+
+    def usage(self, key: str, today: Optional[date] = None) -> int:
+        m = (today or date.today()).strftime("%Y-%m")
+        r = self.db.execute("SELECT n FROM usage WHERE key=? AND month=?", (key, m)).fetchone()
+        return r["n"] if r else 0
+
+    def bump(self, key: str, cap: int, today: Optional[date] = None) -> int:
+        """Count one billable request. Raises ValueError (and does not count) once the cap is reached."""
+        m = (today or date.today()).strftime("%Y-%m")
+        n = self.usage(key, today)
+        if n >= cap:
+            raise ValueError(f"{key}: monthly safety cap of {cap} requests reached")
+        self.db.execute("INSERT INTO usage(key,month,n) VALUES(?,?,1) ON CONFLICT(key,month) DO UPDATE SET n=n+1", (key, m))
+        self.db.commit()
+        return n + 1
 
     def add_client(self, **c):
         self.db.execute("INSERT OR REPLACE INTO clients(name,category,city,offers,needs,contact) VALUES(?,?,?,?,?,?)",

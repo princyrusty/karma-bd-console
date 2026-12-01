@@ -137,6 +137,7 @@ def test_streamlit_app_loads_clean():
     from streamlit.testing.v1 import AppTest
     at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=30).run()
     assert not at.exception
+    at.sidebar.radio[0].set_value('Client lead sheet').run()
     assert [b for b in at.button if b.label == 'Generate lead sheet'][0].disabled        # needs a client name first
 
 

@@ -5,7 +5,7 @@ from datetime import date
 
 import streamlit as st
 
-from leadsheet import growth, network
+from leadsheet import growth, network, ui
 from leadsheet.content import content_plan
 from leadsheet.core import generate
 from leadsheet.emails import find_public_email
@@ -14,11 +14,12 @@ from leadsheet.export import prospects_xlsx, to_xlsx
 from leadsheet.karma import FIELDS
 from leadsheet.profile import PLAN_CLOCK
 from leadsheet.prospects import find_prospects
-from leadsheet.providers import GooglePlaces, OpenStreetMap, ProviderError
+from leadsheet.providers import GooglePlaces, OverpassOSM, ProviderError
 from leadsheet.segments import PLAYBOOKS, detect_client_type
 from leadsheet.store import STAGES, Store
 
 st.set_page_config(page_title="KARMA BD Console", page_icon="\U0001F4C8", layout="wide")
+ui.inject(st)
 
 
 def secret(name: str, default: str = "") -> str:
@@ -32,14 +33,17 @@ def gate():
     pw = secret("APP_PASSWORD")
     if not pw or st.session_state.get("ok"):
         return
-    st.title("KARMA BD Console")
-    entered = st.text_input("Password", type="password")
+    _, mid, _ = st.columns([1, 1.2, 1])
+    with mid:
+        st.markdown(ui.hero("KARMA BD Console", "Private workspace. Enter your password to continue."), unsafe_allow_html=True)
+        entered = st.text_input("Password", type="password")
     if entered:
         if hmac.compare_digest(entered, pw):
             st.session_state["ok"] = True
             st.rerun()
         else:
-            st.error("Wrong password")
+            with mid:
+                st.error("Wrong password")
     st.stop()
 
 
@@ -48,20 +52,39 @@ def get_store():
     return Store()
 
 
-def provider(kind: str, key: str):
-    return GooglePlaces(key) if kind.startswith("Google") else OpenStreetMap()
+FREE, GOOGLE = "OpenStreetMap (free, no key)", "Google Places (your key, capped)"
+
+
+def provider(kind: str, key: str, store: Store, cap: int):
+    if kind == GOOGLE:
+        def guard():
+            try:
+                store.bump("google_text_search", cap)
+            except ValueError as e:
+                raise ProviderError(f"{e}. Raise the cap in the sidebar only if your Google billing page shows free allowance left.")
+        return GooglePlaces(key, guard=guard)
+    return OverpassOSM(contact=secret("CONTACT_EMAIL"))
 
 
 gate()
 store = get_store()
 
+PAGES = ["Today", "Find prospects", "Client lead sheet", "Connect businesses", "Growth ideas", "Pipeline"]
 with st.sidebar:
-    st.header("KARMA BD Console")
-    st.caption("Business development, in one place")
-    kind = st.radio("Data source", ["Google Places (best data)", "OpenStreetMap (free, thinner)"])
-    gkey = secret("GOOGLE_PLACES_KEY")
-    if kind.startswith("Google") and not gkey:
-        gkey = st.text_input("Google Places API key", type="password", help="Kept in this session only.")
+    st.markdown('<div class="brand">KARMA <span>BD</span></div><div class="tag">Business development console</div>', unsafe_allow_html=True)
+    page = st.radio("Go to", PAGES, label_visibility="collapsed", key="nav")
+    st.divider()
+    kind = st.radio("Data source", [FREE, GOOGLE], help="Free: OpenStreetMap, no key, fewer businesses. Google: more complete, uses your own key.")
+    gkey, cap = secret("GOOGLE_PLACES_KEY"), 800
+    if kind == GOOGLE:
+        if not gkey:
+            gkey = st.text_input("Google Places API key", type="password", help="Kept in this session only.")
+        cap = st.number_input("Monthly request cap (safety net)", 50, 5000, 800, step=50,
+                              help="Stops this app before it goes past Google's free allowance. Also set a quota in Google Cloud Console: that is the real hard stop.")
+        used = store.usage("google_text_search")
+        st.progress(min(used / cap, 1.0), text=f"{used} of {cap} Google requests used this month")
+    else:
+        st.caption("Data from OpenStreetMap contributors (ODbL). Phone, website and email appear only where mapped.")
     st.divider()
     st.download_button("Back up pipeline and clients", store.export_json(), "karma_backup.json", "application/json")
     up = st.file_uploader("Restore a backup", type="json")
@@ -70,47 +93,52 @@ with st.sidebar:
         st.success("Restored")
     st.caption("Business listings only. Respect DND and TRAI rules before calling.")
 
-t_today, t_find, t_client, t_connect, t_growth, t_pipe = st.tabs(
-    ["Today", "1. Find prospects", "2. Client lead sheet", "3. Connect businesses", "4. Growth ideas", "Pipeline"])
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def head(title, text):
+    st.markdown(ui.hero(title, text), unsafe_allow_html=True)
+
 
 # ---------------------------------------------------------------- Today
-with t_today:
-    st.subheader(f"Today, {date.today():%A %d %B %Y}")
-    counts = store.counts()
-    cols = st.columns(len(STAGES))
-    for c, s in zip(cols, STAGES):
-        c.metric(s, counts[s])
-    due = store.due()
-    st.markdown("**Follow-ups due**")
-    if due:
-        st.dataframe([{"Business": d["name"], "Stage": d["stage"], "Next action": d["next_action"], "Due": d["next_date"]} for d in due],
-                     use_container_width=True, hide_index=True)
-    else:
-        st.caption("Nothing due. Set a next date on the Pipeline tab.")
-    a, b = st.columns(2)
-    with a:
-        st.markdown("**Best growth moves right now**")
+if page == "Today":
+    head("Good day, Princy", f"{date.today():%A %d %B %Y}. Here is what needs you today.")
+    counts, due = store.counts(), store.due()
+    st.markdown(ui.kpis([(counts["New"], "New"), (counts["Contacted"], "Contacted"), (counts["Meeting"], "Meetings"),
+                         (counts["Proposal"], "Proposals"), (counts["Won"], "Won", "ok"), (len(due), "Due now", "hot")]), unsafe_allow_html=True)
+    left, right = st.columns([3, 2])
+    with left:
+        st.markdown("### Follow-ups due")
+        if due:
+            for d in due:
+                st.markdown(f'<div class="card"><div class="top"><div class="name">{ui.e(d["name"])}</div><span class="badge hot">{ui.e(d["next_date"])}</span></div>'
+                            f'<div class="kv">{ui.e(d["next_action"] or "Set a next action")} · {ui.e(d["stage"])}</div></div>', unsafe_allow_html=True)
+        else:
+            st.info("Nothing due. Open a prospect on the Pipeline page and set a next date.")
+        st.markdown("### Best growth moves right now")
         for i in growth.rank(client_categories=[c["category"] for c in store.clients()])[:3]:
-            st.write(f"- **{i.title}**{' (timely)' if i.timely else ''}: {i.summary}")
-    with b:
-        st.markdown("**Clock from the growth plan**")
+            st.markdown(ui.idea_card(i), unsafe_allow_html=True)
+    with right:
+        st.markdown("### Clock from the growth plan")
         for when, what in PLAN_CLOCK:
-            st.write(f"- **{when}**: {what}")
+            st.markdown(f'<div class="card"><div class="name">{ui.e(when)}</div><div class="kv">{ui.e(what)}</div></div>', unsafe_allow_html=True)
         st.caption("Election dates are reports, not announced. Confirm before relying on them.")
 
 # ---------------------------------------------------------------- 1 Find prospects
-with t_find:
-    st.subheader("Leads for KARMA, across fields")
-    c1, c2 = st.columns([2, 1])
-    labels = {f.label: f.key for f in FIELDS}
-    chosen = c1.multiselect("Fields", list(labels), default=list(labels)[:3])
-    city = c2.text_input("City / place", "Dehradun, Uttarakhand", key="pcity")
-    c3, c4 = st.columns(2)
-    per = c3.slider("Leads per field", 5, 40, 12)
-    deep = c4.checkbox("Read their websites for email, social accounts and tracking", value=True)
-    if st.button("Find prospects", type="primary", disabled=not (chosen and city)):
+elif page == "Find prospects":
+    head("Find prospects for KARMA", "Businesses across fields, with contacts, social accounts, who runs their marketing, and how to approach them.")
+    with st.container(border=True):
+        c1, c2 = st.columns([2, 1])
+        labels = {f.label: f.key for f in FIELDS}
+        chosen = c1.multiselect("Fields", list(labels), default=list(labels)[:3])
+        city = c2.text_input("City / place", "Dehradun, Uttarakhand", key="pcity")
+        c3, c4 = st.columns(2)
+        per = c3.slider("Leads per field", 5, 40, 12)
+        deep = c4.checkbox("Read their websites for email, social accounts and ad tracking", value=True)
+        go = st.button("Find prospects", type="primary", disabled=not (chosen and city))
+    if go:
         try:
-            prov = provider(kind, gkey)
+            prov = provider(kind, gkey, store, int(cap))
         except ProviderError as e:
             st.error(str(e))
             st.stop()
@@ -123,54 +151,42 @@ with t_find:
         out, warn, pc = st.session_state["prospects"]
         for w in warn:
             st.warning(w)
-        fit = st.multiselect("Show", ["Hot", "Warm", "Cold"], default=["Hot", "Warm", "Cold"])
-        shown = [p for p in out if p.fit in fit]
-        st.success(f"{len(shown)} prospects")
-        st.dataframe([{"Fit": p.fit, "Score": p.score, "Business": p.name, "Field": p.field_label, "Phone": p.phone,
-                       "Email": p.email, "Instagram": p.socials.get("instagram", ""), "Website": p.website,
-                       "Marketing handled by": p.handler, "Pitch": p.service} for p in shown],
-                     use_container_width=True, hide_index=True)
-        st.download_button("Download Excel", prospects_xlsx(shown, pc), f"karma_prospects_{date.today()}.xlsx",
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        pick = st.selectbox("Open a prospect", [p.name for p in shown])
-        p = next((x for x in shown if x.name == pick), None)
-        if p:
-            l, r = st.columns(2)
-            l.markdown(f"**{p.name}**  \n{p.field_label} · {p.fit} ({p.score})  \n{p.address}")
-            l.write(f"Phone: {p.phone or '-'} · Email: {p.email or '-'} · [Website]({p.website})" if p.website else f"Phone: {p.phone or '-'} · Email: {p.email or '-'}")
-            l.write(" · ".join(f"[{k}]({v})" for k, v in p.socials.items()) or f"No social links on their site. [Search for them]({p.find_socials_url})")
-            l.write(f"**Current stats:** {p.stats}")
-            l.write(f"**Who handles marketing:** {p.handler}")
-            r.write(f"**Ask for:** {p.who_to_ask}")
-            r.write(f"**Why they need us:** {p.why}")
-            r.write(f"**How we benefit them:** {p.benefit}")
-            r.write(f"**Pitch:** {p.service} ({p.price})")
-            r.write(f"**Approach:** {p.channel}. {p.approach}")
-            r.write(f"**Opening line:** {p.opening}")
-            if p.moments:
-                st.info("**Good moments to pitch**\n\n" + p.moments)
-            st.caption("Why this score: " + "; ".join(p.reasons))
-        saveable = st.multiselect("Save to pipeline", [p.name for p in shown if p.fit != "Cold"], default=[p.name for p in shown if p.fit == "Hot"])
+        n = lambda f: sum(1 for p in out if p.fit == f)
+        st.markdown(ui.kpis([(len(out), "Prospects"), (n("Hot"), "Hot", "hot"), (n("Warm"), "Warm"),
+                             (sum(1 for p in out if p.email), "With email"), (sum(1 for p in out if p.socials), "With socials")]), unsafe_allow_html=True)
+        if not out:
+            st.info("Nothing came back. With the free source, try a bigger city or fewer, broader fields. OpenStreetMap lists fewer businesses than Google.")
+        f1, f2 = st.columns([2, 1])
+        fit = f1.multiselect("Show", ["Hot", "Warm", "Cold"], default=["Hot", "Warm", "Cold"])
+        only_contact = f2.checkbox("Only with email or socials")
+        shown = [p for p in out if p.fit in fit and (not only_contact or p.email or p.socials)]
+        st.download_button("Download Excel", prospects_xlsx(shown, pc), f"karma_prospects_{date.today()}.xlsx", XLSX, type="primary")
+        cols = st.columns(2)
+        for k, p in enumerate(shown):
+            cols[k % 2].markdown(ui.prospect_card(p), unsafe_allow_html=True)
+        saveable = st.multiselect("Save to pipeline", [p.name for p in shown if p.fit != "Cold"],
+                                  default=[p.name for p in shown if p.fit == "Hot"])
         if st.button("Save selected"):
-            n = store.add_prospects([p for p in shown if p.name in saveable])
-            st.success(f"{n} added to the pipeline")
+            st.success(f"{store.add_prospects([p for p in shown if p.name in saveable])} added to the pipeline")
 
 # ---------------------------------------------------------------- 2 Client lead sheet
-with t_client:
-    st.subheader("100 leads for a client who buys from us")
-    c1, c2 = st.columns(2)
-    client = c1.text_input("Client business", placeholder="e.g. Doon Valley Hospital")
-    ccity = c2.text_input("City / place", "Dehradun, Uttarakhand", key="ccity")
-    keys = list(PLAYBOOKS)
-    guess = detect_client_type(client) if client else "generic"
-    ctype = st.selectbox("Client type", keys, index=keys.index(guess), format_func=lambda k: PLAYBOOKS[k]["label"])
-    c3, c4 = st.columns(2)
-    target = c3.slider("How many leads", 20, 200, 100, step=10)
-    extra = c4.text_input("Extra search terms (comma separated)")
-    emails = st.checkbox("Look for emails the business published on its own site", value=False)
-    if st.button("Generate lead sheet", type="primary", disabled=not (client and ccity)):
+elif page == "Client lead sheet":
+    head("Lead sheet for a client", "Up to 200 leads for a client who buys from us, plus events that help them and a 30-day content plan.")
+    with st.container(border=True):
+        c1, c2 = st.columns(2)
+        client = c1.text_input("Client business", placeholder="e.g. Doon Valley Hospital")
+        ccity = c2.text_input("City / place", "Dehradun, Uttarakhand", key="ccity")
+        keys = list(PLAYBOOKS)
+        guess = detect_client_type(client) if client else "generic"
+        ctype = st.selectbox("Client type", keys, index=keys.index(guess), format_func=lambda k: PLAYBOOKS[k]["label"])
+        c3, c4 = st.columns(2)
+        target = c3.slider("How many leads", 20, 200, 100, step=10)
+        extra = c4.text_input("Extra search terms (comma separated)")
+        emails = st.checkbox("Look for emails the business published on its own site", value=False)
+        go = st.button("Generate lead sheet", type="primary", disabled=not (client and ccity))
+    if go:
         try:
-            prov = provider(kind, gkey)
+            prov = provider(kind, gkey, store, int(cap))
         except ProviderError as e:
             st.error(str(e))
             st.stop()
@@ -180,27 +196,29 @@ with t_client:
                        progress=lambda f, m: bar.progress(min(f, 1.0), text=m))
         bar.empty()
         plan = content_plan(client, ctype, ccity)
-        st.session_state["client_out"] = (res, plan, to_xlsx(res, client, ctype, ccity, plan), client)
+        st.session_state["client_out"] = (res, plan, to_xlsx(res, client, ctype, ccity, plan), client, target)
     if "client_out" in st.session_state:
-        res, plan, data, cl = st.session_state["client_out"]
-        st.success(f"{len(res.leads)} leads for {cl}")
+        res, plan, data, cl, want = st.session_state["client_out"]
+        st.markdown(ui.kpis([(len(res.leads), f"Leads for {cl}"), (len(res.calendar), "Helpful events"), (len(plan["ideas"]), "Content ideas")]), unsafe_allow_html=True)
+        if len(res.leads) < want:
+            st.info(f"Found {len(res.leads)} of the {want} you asked for. The free source lists fewer businesses; Google gives more. Extra search terms also help.")
         for w in res.warnings:
             st.warning(w)
-        st.download_button("Download Excel (leads, events, content plan)", data, f"leads_{cl}.xlsx".replace(" ", "_"),
-                           "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.download_button("Download Excel (leads, events, content plan)", data, f"leads_{cl}.xlsx".replace(" ", "_"), XLSX, type="primary")
         x, y, z = st.tabs(["Leads", "Events that help this client", "Content ideas"])
         x.dataframe([{"Business": l.name, "Segment": l.segment, "Phone": l.phone, "Email": l.email, "Website": l.website,
                       "Rating": l.rating, "Reviews": l.reviews} for l in res.leads], use_container_width=True, hide_index=True)
-        y.dataframe([{"Event": h.name, "When": h.when, "Status": h.status, "Reach out by": h.reach_out_by,
-                      "Why": h.hook, "Confirmed": "Yes" if h.verified else "Typical timing: confirm"} for h in res.calendar],
-                    use_container_width=True, hide_index=True)
+        with y:
+            ec = st.columns(2)
+            for k, h in enumerate(res.calendar):
+                ec[k % 2].markdown(ui.event_card(h), unsafe_allow_html=True)
         z.dataframe(plan["ideas"], use_container_width=True, hide_index=True)
         z.markdown("**30-day plan**")
         z.dataframe(plan["calendar"], use_container_width=True, hide_index=True)
 
 # ---------------------------------------------------------------- 3 Connect
-with t_connect:
-    st.subheader("Connect one client to another")
+elif page == "Connect businesses":
+    head("Connect one client to another", "Add your clients, then see who should meet whom, with a joint offer and ready-to-send intro messages.")
     with st.form("addclient", clear_on_submit=True):
         a, b, c = st.columns(3)
         n = a.text_input("Business name")
@@ -210,50 +228,48 @@ with t_connect:
         offers = d.text_input("What they offer", placeholder="banquet hall, decor")
         needs = e.text_input("What they need", placeholder="photographers, more guests")
         contact = f.text_input("Contact person")
-        if st.form_submit_button("Add business") and n:
+        if st.form_submit_button("Add business", type="primary") and n:
             store.add_client(name=n, category=cat, city=cty, offers=offers, needs=needs, contact=contact)
     clients = store.clients()
     if clients:
-        st.dataframe([{k: v for k, v in c.items() if k != "id"} for c in clients], use_container_width=True, hide_index=True)
-        gone = st.selectbox("Remove a business", [""] + [c["name"] for c in clients])
-        if gone and st.button("Remove"):
-            store.delete_client(gone)
-            st.rerun()
+        with st.expander(f"Your {len(clients)} businesses"):
+            st.dataframe([{k: v for k, v in c.items() if k != "id"} for c in clients], use_container_width=True, hide_index=True)
+            gone = st.selectbox("Remove a business", [""] + [c["name"] for c in clients])
+            if gone and st.button("Remove"):
+                store.delete_client(gone)
+                st.rerun()
         matches = network.suggest(clients)
-        st.markdown(f"**{len(matches)} suggested connections**")
+        st.markdown(f"### {len(matches)} suggested connections")
         for m in matches:
-            with st.expander(f"{m.a}  <->  {m.b}   (score {m.score})"):
-                st.write(f"**Why it works:** {m.why}")
-                st.write(f"**Joint offer:** {m.offer}")
-                st.write(f"**What KARMA gains:** {m.karma_gain}")
+            st.markdown(ui.match_card(m), unsafe_allow_html=True)
+            with st.expander(f"Intro messages for {m.a} and {m.b}"):
                 st.text_area(f"Message to {m.a}", m.intro_a, key=f"a{m.a}{m.b}")
                 st.text_area(f"Message to {m.b}", m.intro_b, key=f"b{m.a}{m.b}")
         if not matches:
             st.caption("Add at least two businesses to see connections.")
     else:
-        st.caption("Add your current clients to see who should meet whom.")
+        st.info("Add your current clients to see who should meet whom.")
 
 # ---------------------------------------------------------------- 4 Growth
-with t_growth:
-    st.subheader("Growth ideas for KARMA")
-    st.caption("Ranked for today's date and for the kinds of clients you have added. These are ideas to validate, not revenue promises.")
+elif page == "Growth ideas":
+    head("Growth ideas for KARMA", "Ranked for today's date and for the kinds of clients you have added. Ideas to validate, not revenue promises.")
     only = st.radio("Show", ["All", "Your plan", "New"], horizontal=True)
-    for i in growth.rank(client_categories=[c["category"] for c in store.clients()]):
-        if only != "All" and i.origin != only:
-            continue
-        with st.expander(f"{i.title}  ·  impact {i.impact}/5  ·  effort {i.effort}/5  ·  {i.origin}{'  ·  timely now' if i.timely else ''}"):
-            st.write(i.summary)
-            for s in i.first_steps:
-                st.write(f"- {s}")
-            if i.note:
-                st.caption(i.note)
+    ideas = [i for i in growth.rank(client_categories=[c["category"] for c in store.clients()]) if only in ("All", i.origin)]
+    cols = st.columns(2)
+    for k, i in enumerate(ideas):
+        cols[k % 2].markdown(ui.idea_card(i), unsafe_allow_html=True)
 
 # ---------------------------------------------------------------- Pipeline
-with t_pipe:
-    st.subheader("Pipeline")
+else:
+    head("Pipeline", "Every prospect you saved, by stage. Open one to set the next step.")
     rows = store.pipeline()
     if not rows:
-        st.caption("Save prospects from tab 1 to track them here.")
+        st.info("Save prospects from Find prospects to track them here.")
+    else:
+        lanes = st.columns(4)
+        for lane_cols, group in zip(lanes, (("New",), ("Contacted", "Replied"), ("Meeting", "Proposal"), ("Won", "Lost"))):
+            lane_cols.markdown(ui.lane(" / ".join(group), [r for r in rows if r["stage"] in group]), unsafe_allow_html=True)
+        st.markdown("### Edit")
     for r in rows:
         with st.expander(f"{r['name']} · {r['stage']} · {r['field']}"):
             c1, c2, c3 = st.columns(3)

@@ -80,7 +80,7 @@ def _score(p: Prospect, f: Field):
 
 def _stats(p: Prospect) -> str:
     bits = []
-    bits.append(f"{p.rating}★ from {p.reviews} Google reviews" if p.rating else "no Google rating")
+    bits.append(f"{p.rating}★ from {p.reviews} Google reviews" if p.rating else "no rating in this data source")
     bits.append("website yes" if p.website else "no website")
     bits.append(f"{len(p.socials)} social account{'s' if len(p.socials) != 1 else ''} linked" if p.socials else "no social links found")
     if p.signals:
@@ -99,8 +99,8 @@ def _channel(p: Prospect) -> str:
 
 
 def build_prospect(f: Field, raw, city: str, today=None) -> Prospect:
-    p = Prospect(f.key, f.label, raw.name, raw.phone, "", raw.website, raw.address, city, raw.rating, raw.reviews,
-                 raw.maps_url, who_to_ask=f.who, why=f.why, benefit=f.benefit, source=raw.source,
+    p = Prospect(f.key, f.label, raw.name, raw.phone, getattr(raw, "email", ""), raw.website, raw.address, city, raw.rating, raw.reviews,
+                 raw.maps_url, socials=dict(getattr(raw, "socials", {}) or {}), who_to_ask=f.who, why=f.why, benefit=f.benefit, source=raw.source,
                  provider_id=raw.provider_id)
     p.service, p.price = SERVICES[f.service]
     p.approach = f.approach
@@ -114,7 +114,8 @@ def apply_enrichment(p: Prospect, e: Optional[Enrichment]):
     f = FIELD_BY_KEY[p.field_key]
     if e and e.reachable:
         p.email = p.email or (e.emails[0] if e.emails else "")
-        p.socials, p.signals, p.handler = e.socials, e.signals, e.marketing_handler
+        p.socials = {**e.socials, **p.socials}
+        p.signals, p.handler = e.signals, e.marketing_handler
         if not p.phone and e.phones:
             p.phone = e.phones[0]
     if not p.handler:

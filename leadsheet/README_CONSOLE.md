@@ -39,3 +39,15 @@ Set `APP_PASSWORD` either way: a public link without a password exposes your pip
 
 ## Change what it sells
 Edit `leadsheet/karma.py` (services, fields, pitches), `leadsheet/growth.py` (ideas), `leadsheet/events.py` (events), `leadsheet/network.py` (who pairs with whom).
+
+## Data sources (no paid key needed)
+
+* **OpenStreetMap (free, default).** No key, no signup. Businesses show up only if someone mapped them, so a Dehradun search returns fewer places than Google, and phone, website, email or Instagram appear only where mapped. The app asks the public Overpass server politely (one query per tag set, pauses between calls). Data (c) OpenStreetMap contributors, ODbL. Put your email in the `CONTACT_EMAIL` secret so the server operators can reach you if needed.
+* **Google Places (your own key).** Richer data. Google gives a free monthly allowance per request type instead of the old $200 credit, but a billing account is still required and requests past the allowance are charged. In the sidebar the app counts requests and stops at the cap you set (default 800). That counter lives in the app's own storage, which Streamlit's free tier can reset, so ALSO set a daily quota for "Places API (New)" in Google Cloud Console > APIs and Services > Quotas, and a budget alert in Billing. Restrict the key to the Places API (New) only.
+* Not supported on purpose: scraping Google Maps pages, or sharing keys to dodge billing. Both break Google's terms and the account can be shut.
+
+Secrets (Streamlit > app > Settings > Secrets):
+
+    APP_PASSWORD = "your password"
+    GOOGLE_PLACES_KEY = "your key"      # optional
+    CONTACT_EMAIL = "you@example.com"   # optional, sent to OpenStreetMap servers

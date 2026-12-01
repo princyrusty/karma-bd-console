@@ -130,22 +130,46 @@ def test_every_field_is_complete():
         assert "{" not in f.opening.format(name="X", city="Y")
 
 
-def test_console_app_loads(tmp_path, monkeypatch):
+APP = str(Path(__file__).resolve().parent.parent / "app.py")
+PAGES = ["Today", "Find prospects", "Client lead sheet", "Connect businesses", "Growth ideas", "Pipeline"]
+
+
+def test_console_app_loads_every_page(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
     monkeypatch.setenv("KARMA_DB", str(tmp_path / "k.db"))
     monkeypatch.delenv("APP_PASSWORD", raising=False)
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=30).run()
+    at = AppTest.from_file(APP, default_timeout=30).run()
     assert not at.exception, at.exception
-    assert len(at.tabs) >= 6
+    assert list(at.sidebar.radio[0].options) == PAGES
+    for page in PAGES:
+        at.sidebar.radio[0].set_value(page).run()
+        assert not at.exception, (page, at.exception)
 
 
 def test_password_gate_blocks_until_correct(tmp_path, monkeypatch):
     from streamlit.testing.v1 import AppTest
     monkeypatch.setenv("KARMA_DB", str(tmp_path / "k.db"))
     monkeypatch.setenv("APP_PASSWORD", "s3cret")
-    at = AppTest.from_file(str(Path(__file__).resolve().parent.parent / "app.py"), default_timeout=30).run()
-    assert not at.exception and len(at.tabs) == 0
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    assert not at.exception and len(at.sidebar.radio) == 0
     at.text_input[0].set_value("wrong").run()
-    assert at.error
+    assert at.error and len(at.sidebar.radio) == 0
     at.text_input[0].set_value("s3cret").run()
-    assert len(at.tabs) >= 6
+    assert len(at.sidebar.radio) >= 1 and not at.exception
+
+
+def test_find_prospects_flow_with_free_source_renders_cards(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from leadsheet.providers import OverpassOSM, RawPlace
+    monkeypatch.setenv("KARMA_DB", str(tmp_path / "k.db"))
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    monkeypatch.setattr(OverpassOSM, "search", lambda self, q, city, n=40: [
+        RawPlace("o:1", "Cafe <b>Doon</b>", phone="98765 43210", website="", email="hi@cafedoon.in",
+                 socials={"instagram": "https://instagram.com/cafedoon"}, source="OpenStreetMap")])
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.sidebar.radio[0].set_value("Find prospects").run()
+    [b for b in at.button if b.label == "Find prospects"][0].click().run()
+    assert not at.exception, at.exception
+    html = " ".join(m.value for m in at.markdown)
+    assert "Cafe &lt;b&gt;Doon&lt;/b&gt;" in html and "<b>Doon</b>" not in html      # business names are escaped
+    assert "mailto:hi@cafedoon.in" in html and "instagram.com/cafedoon" in html
